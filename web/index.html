@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Avion Capteur 3D</title>
+<style>
+  :root { --panel: rgba(10, 20, 35, .78); --txt: #e8f1ff; --acc: #ffcc33; --ok: #4ade80; --bad: #f87171; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1630; color: var(--txt);
+    font-family: "Segoe UI", system-ui, sans-serif; }
+  canvas#scene { display: block; }
+  .hud { position: fixed; top: 14px; left: 14px; background: var(--panel); padding: 10px 16px; border-radius: 10px;
+    font-size: 15px; line-height: 1.6; min-width: 170px; }
+  .hud b { color: var(--acc); font-size: 20px; }
+  .panel { position: fixed; top: 14px; right: 14px; width: 250px; background: var(--panel); padding: 14px;
+    border-radius: 10px; font-size: 13px; }
+  .panel h3 { margin: 0 0 8px; font-size: 14px; letter-spacing: .5px; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 7px; padding: 8px 12px; background: #2563eb;
+    color: #fff; width: 100%; margin-top: 6px; }
+  button:hover { filter: brightness(1.15); }
+  button.sec { background: #334155; }
+  .status { margin: 8px 0; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,.07); }
+  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); }
+  .vals { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+  .vals div { background: rgba(255,255,255,.06); padding: 5px 7px; border-radius: 6px; }
+  .vals span { color: var(--acc); font-weight: 600; float: right; }
+  #gauge { display: block; margin: 6px auto; border-radius: 50%; }
+  label { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  input[type=range] { flex: 1; }
+  .log { margin-top: 8px; max-height: 60px; overflow: auto; font-family: Consolas, monospace; font-size: 11px; opacity: .75; }
+  .overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  .card { pointer-events: auto; background: var(--panel); padding: 28px 34px; border-radius: 14px; text-align: center; max-width: 460px; }
+  .card h1 { margin: 0 0 10px; color: var(--acc); }
+  .card p { line-height: 1.5; opacity: .9; }
+  .card button { width: auto; padding: 10px 28px; font-size: 16px; }
+  .hidden { display: none !important; }
+  .flash { position: fixed; inset: 0; background: rgba(255,60,60,.35); pointer-events: none; opacity: 0; transition: opacity .3s; }
+  @media (max-width: 700px) { .panel { width: 190px; font-size: 12px; } .hud { font-size: 13px; } }
+</style>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div class="flash" id="flash"></div>
+
+<div class="hud">
+  Score : <b id="score">0</b><br>
+  Vies : <span id="lives">❤❤❤</span><br>
+  Vitesse : <span id="speed">0</span> km/h<br>
+  Meilleur : <span id="best">0</span>
+</div>
+
+<div class="panel">
+  <h3>🛰️ CAPTEUR GY-521 + ESP32</h3>
+  <button id="btnConnect">Connecter le capteur (USB)</button>
+  <div class="status" id="status">Non connecté — contrôle à la souris</div>
+  <canvas id="gauge" width="120" height="120"></canvas>
+  <div class="vals">
+    <div>Tangage <span id="vPitch">0.0°</span></div>
+    <div>Roulis <span id="vRoll">0.0°</span></div>
+    <div>Fréquence <span id="vHz">0 Hz</span></div>
+    <div>Source <span id="vSrc">souris</span></div>
+  </div>
+  <button class="sec" id="btnCal">Calibrer (position actuelle = zéro)</button>
+  <label>Sensibilité <input type="range" id="sens" min="0.5" max="3" step="0.1" value="1.2"></label>
+  <label><input type="checkbox" id="swap" checked> Échanger les axes (capteur tourné de 90°)</label>
+  <label><input type="checkbox" id="invP"> Inverser tangage (haut/bas)</label>
+  <label><input type="checkbox" id="invR"> Inverser roulis (gauche/droite)</label>
+  <div class="log" id="log"></div>
+</div>
+
+<div class="overlay" id="overlay">
+  <div class="card">
+    <h1 id="ovTitle">✈️ Avion Capteur 3D</h1>
+    <p id="ovText">Inclinez le capteur pour piloter l'avion :<br>
+      <b>penchez à gauche/droite</b> pour virer, <b>avant/arrière</b> pour monter ou descendre.<br>
+      Évitez les rochers, traversez les anneaux dorés (+50).<br>
+      <small>Sans capteur : la souris pilote l'avion.</small></p>
+    <button id="btnPlay">Jouer (Espace)</button>
+  </div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+/* ================= ENTRÉES (capteur / souris) ================= */
+const input = { rawPitch: 0, rawRoll: 0, offP: 0, offR: 0, source: 'souris' };
+const $ = id => document.getElementById(id);
+const logEl = $('log');
+function log(msg) { logEl.textContent = msg + '\n' + logEl.textContent.slice(0, 600); }
+
+let lineCount = 0, lastHzT = performance.now(), port = null;
+
+$('btnConnect').onclick = async () => {
+  if (!('serial' in navigator)) {
+    setStatus('Web Serial non supporté : utilisez Chrome ou Edge', 'bad'); return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    // ESP32 : relâcher DTR/RTS pour qu'il démarre normalement (sinon il peut rester bloqué en mode flash)
+    try { await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch {}
+    setStatus('Connecté ✔ — ne bougez pas le capteur (calibration)…', 'ok');
+    input.source = 'capteur';
+    readLoop();
+  } catch (e) { setStatus('Connexion annulée : ' + e.message, 'bad'); }
+};
+
+async function readLoop() {
+  const decoder = new TextDecoderStream();
+  port.readable.pipeTo(decoder.writable).catch(() => {});
+  const reader = decoder.readable.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        handleLine(line);
+      }
+    }
+  } catch (e) {
+    setStatus('Capteur déconnecté : ' + e.message, 'bad');
+  }
+  input.source = 'souris';
+}
+
+function handleLine(line) {
+  if (!line) return;
+  if (line.startsWith('#')) { log(line); if (line.includes('ERREUR')) setStatus(line.slice(2), 'bad'); return; }
+  const parts = line.split(',');
+  if (parts.length < 2) return;
+  const p = parseFloat(parts[0]), r = parseFloat(parts[1]);
+  if (isNaN(p) || isNaN(r)) return;
+  input.rawPitch = p; input.rawRoll = r; lineCount++;
+}
+
+function setStatus(t, cls) { const s = $('status'); s.textContent = t; s.className = 'status ' + (cls || ''); }
+
+// Souris (repli quand pas de capteur) : position -> angle ±35°
+addEventListener('mousemove', e => {
+  if (input.source !== 'souris') return;
+  input.rawRoll = (e.clientX / innerWidth - .5) * 70;
+  input.rawPitch = -(e.clientY / innerHeight - .5) * 70;
+});
+
+$('btnCal').onclick = () => { input.offP = input.rawPitch; input.offR = input.rawRoll; log('# Calibré : zéro = ' + input.offP.toFixed(1) + ' / ' + input.offR.toFixed(1)); };
+
+function getAngles() {
+  let p = input.rawPitch - input.offP, r = input.rawRoll - input.offR;
+  // Capteur tourné de 90° : l'axe haut/bas devient gauche/droite et inversement
+  if ($('swap').checked && input.source === 'capteur') [p, r] = [r, p];
+  if ($('invP').checked) p = -p;
+  if ($('invR').checked) r = -r;
+  return { p, r };
+}
+
+/* ================= INDICATEUR D'ATTITUDE ================= */
+const g = $('gauge').getContext('2d');
+function drawGauge(p, r) {
+  const W = 120, c = W / 2;
+  g.save(); g.clearRect(0, 0, W, W);
+  g.beginPath(); g.arc(c, c, c, 0, Math.PI * 2); g.clip();
+  g.translate(c, c); g.rotate(-r * Math.PI / 180); g.translate(0, p * 1.5);
+  g.fillStyle = '#3b82f6'; g.fillRect(-120, -240, 240, 240);
+  g.fillStyle = '#92400e'; g.fillRect(-120, 0, 240, 240);
+  g.strokeStyle = '#fff'; g.lineWidth = 2; g.beginPath(); g.moveTo(-120, 0); g.lineTo(120, 0); g.stroke();
+  g.lineWidth = 1;
+  for (let a = -30; a <= 30; a += 10) if (a) { g.beginPath(); g.moveTo(-12, -a * 1.5); g.lineTo(12, -a * 1.5); g.stroke(); }
+  g.restore();
+  g.strokeStyle = '#ffcc33'; g.lineWidth = 3; g.beginPath();
+  g.moveTo(c - 30, c); g.lineTo(c - 10, c); g.lineTo(c, c + 8); g.lineTo(c + 10, c); g.lineTo(c + 30, c); g.stroke();
+}
+
+/* ================= SCÈNE 3D ================= */
+const renderer = new THREE.WebGLRenderer({ canvas: $('scene'), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+const scene = new THREE.Scene();
+const SKY = 0x87b8e8;
+scene.background = new THREE.Color(SKY);
+scene.fog = new THREE.Fog(SKY, 60, 260);
+const camera = new THREE.PerspectiveCamera(65, 1, 0.1, 500);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446644, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(20, 40, 20); sun.castShadow = true;
+sun.shadow.camera.left = -30; sun.shadow.camera.right = 30; sun.shadow.camera.top = 30; sun.shadow.camera.bottom = -30;
+scene.add(sun);
+
+const XMAX = 14, YMAX = 8, GROUND = -12;
+
+// Sol + quadrillage défilant
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(400, 600), new THREE.MeshLambertMaterial({ color: 0x4f8a3c }));
+ground.rotation.x = -Math.PI / 2; ground.position.set(0, GROUND, -200); ground.receiveShadow = true;
+scene.add(ground);
+const grid = new THREE.GridHelper(400, 80, 0x2f5f22, 0x3d7a2c);
+grid.position.set(0, GROUND + 0.02, -200); scene.add(grid);
+
+// Nuages décoratifs
+const clouds = [];
+const cloudMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: .9 });
+for (let i = 0; i < 25; i++) {
+  const cl = new THREE.Group();
+  for (let k = 0; k < 4; k++) {
+    const s = new THREE.Mesh(new THREE.SphereGeometry(2 + Math.random() * 2, 8, 6), cloudMat);
+    s.position.set(k * 2.5, Math.random(), Math.random()); cl.add(s);
+  }
+  resetCloud(cl, -Math.random() * 260); scene.add(cl); clouds.push(cl);
+}
+function resetCloud(cl, z) {
+  const side = Math.random() < .5 ? -1 : 1;
+  cl.position.set(side * (25 + Math.random() * 40), 5 + Math.random() * 20, z);
+}
+
+// L'avion (construit en primitives)
+function makePlane() {
+  const p = new THREE.Group();
+  const body = new THREE.MeshStandardMaterial({ color: 0xe53935, metalness: .3, roughness: .5 });
+  const white = new THREE.MeshStandardMaterial({ color: 0xf5f5f5, metalness: .2, roughness: .6 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, metalness: .8, roughness: .1 });
+  const fus = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.3, 4, 12), body);
+  fus.rotation.x = Math.PI / 2; p.add(fus);
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(0.45, 0.9, 12), white);
+  nose.rotation.x = -Math.PI / 2; nose.position.z = -2.4; p.add(nose);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(6, 0.12, 1.1), white);
+  wing.position.set(0, -0.1, -0.3); p.add(wing);
+  const tailW = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.1, 0.6), white);
+  tailW.position.set(0, 0, 1.8); p.add(tailW);
+  const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.9, 0.7), body);
+  fin.position.set(0, 0.45, 1.8); p.add(fin);
+  const cockpit = new THREE.Mesh(new THREE.SphereGeometry(0.38, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), glass);
+  cockpit.scale.z = 2; cockpit.position.set(0, 0.3, -0.7); p.add(cockpit);
+  const prop = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.05), new THREE.MeshStandardMaterial({ color: 0x222222 }));
+  prop.position.z = -2.88; p.add(prop); p.userData.prop = prop;
+  p.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return p;
+}
+const plane = makePlane();
+scene.add(plane);
+
+/* ================= OBSTACLES & ANNEAUX ================= */
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x6b6258, flatShading: true, roughness: 1 });
+const ringMat = new THREE.MeshStandardMaterial({ color: 0xffcc33, emissive: 0x664400, metalness: .6, roughness: .3 });
+let objects = [];
+
+function spawnRock() {
+  const r = 1.4 + Math.random() * 2;
+  const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), rockMat);
+  // 40 % des rochers visent la position actuelle de l'avion pour forcer à bouger
+  const aim = Math.random() < .4;
+  m.position.set(aim ? plane.position.x : (Math.random() * 2 - 1) * XMAX,
+                 aim ? plane.position.y : (Math.random() * 2 - 1) * YMAX, -250);
+  m.userData = { type: 'rock', r, spin: new THREE.Vector3(Math.random(), Math.random(), Math.random()).multiplyScalar(2) };
+  m.castShadow = true; scene.add(m); objects.push(m);
+}
+function spawnRing() {
+  const m = new THREE.Mesh(new THREE.TorusGeometry(2.4, 0.25, 8, 24), ringMat);
+  m.position.set((Math.random() * 2 - 1) * (XMAX - 3), (Math.random() * 2 - 1) * (YMAX - 2), -250);
+  m.userData = { type: 'ring', r: 2.4, passed: false }; scene.add(m); objects.push(m);
+}
+
+/* ================= ÉTAT DU JEU ================= */
+let state = 'menu', score = 0, lives = 3, speed = 40, invuln = 0, spawnT = 0, ringT = 3;
+let best = 0; try { best = +localStorage.getItem('avion-best') || 0; } catch {}
+$('best').textContent = best;
+
+function startGame() {
+  objects.forEach(o => scene.remove(o)); objects = [];
+  score = 0; lives = 3; speed = 40; invuln = 1.5; spawnT = 0; ringT = 3;
+  plane.position.set(0, 0, 0); plane.visible = true;
+  state = 'play'; $('overlay').classList.add('hidden'); updateHud();
+}
+function gameOver() {
+  state = 'over';
+  if (score > best) { best = Math.floor(score); try { localStorage.setItem('avion-best', best); } catch {} $('best').textContent = best; }
+  $('ovTitle').textContent = '💥 Crash !';
+  $('ovText').innerHTML = 'Score : <b>' + Math.floor(score) + '</b><br>Meilleur : ' + best;
+  $('btnPlay').textContent = 'Rejouer (Espace)';
+  $('overlay').classList.remove('hidden');
+}
+$('btnPlay').onclick = startGame;
+addEventListener('keydown', e => { if (e.code === 'Space' && state !== 'play') { e.preventDefault(); startGame(); } });
+
+function updateHud() {
+  $('score').textContent = Math.floor(score);
+  $('lives').textContent = '❤'.repeat(lives) + '♡'.repeat(Math.max(0, 3 - lives));
+  $('speed').textContent = Math.round(speed * 6);
+}
+function hit() {
+  lives--; invuln = 1.5; updateHud();
+  const f = $('flash'); f.style.opacity = 1; setTimeout(() => f.style.opacity = 0, 150);
+  if (lives <= 0) gameOver();
+}
+
+/* ================= BOUCLE PRINCIPALE ================= */
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+addEventListener('resize', resize); resize();
+
+const clock = new THREE.Clock();
+const DEG = Math.PI / 180;
+let smP = 0, smR = 0;
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const { p, r } = getAngles();
+
+  // Lissage léger pour supprimer les tremblements
+  smP += (p - smP) * Math.min(1, dt * 12);
+  smR += (r - smR) * Math.min(1, dt * 12);
+
+  // Panneau capteur
+  $('vPitch').textContent = p.toFixed(1) + '°';
+  $('vRoll').textContent = r.toFixed(1) + '°';
+  $('vSrc').textContent = input.source;
+  drawGauge(p, r);
+  const now = performance.now();
+  if (now - lastHzT > 1000) {
+    $('vHz').textContent = lineCount + ' Hz';
+    if (input.source === 'capteur' && lineCount > 0) setStatus('Capteur actif ✔', 'ok');
+    lineCount = 0; lastHzT = now;
+  }
+
+  // L'avion reproduit l'inclinaison du capteur et se déplace en conséquence
+  const maxA = 35 / +$('sens').value;
+  const nx = THREE.MathUtils.clamp(smR / maxA, -1, 1);
+  const ny = THREE.MathUtils.clamp(smP / maxA, -1, 1);
+  const tx = nx * XMAX, ty = ny * YMAX;
+  plane.position.x += (tx - plane.position.x) * Math.min(1, dt * 5);
+  plane.position.y += (ty - plane.position.y) * Math.min(1, dt * 5);
+  plane.rotation.set(THREE.MathUtils.clamp(smP, -60, 60) * DEG, 0, -THREE.MathUtils.clamp(smR, -80, 80) * DEG, 'YXZ');
+  plane.userData.prop.rotation.z += dt * 40;
+
+  if (state === 'play') {
+    speed = Math.min(130, speed + dt * 1.5);
+    score += dt * speed * 0.1;
+    invuln = Math.max(0, invuln - dt);
+    plane.visible = invuln > 0 ? Math.floor(now / 100) % 2 === 0 : true;
+
+    spawnT -= dt; ringT -= dt;
+    if (spawnT <= 0) { spawnRock(); if (speed > 70 && Math.random() < .5) spawnRock(); spawnT = 30 / speed; }
+    if (ringT <= 0) { spawnRing(); ringT = 3 + Math.random() * 3; }
+
+    for (const o of objects) {
+      const prevZ = o.position.z;
+      o.position.z += speed * dt;
+      const u = o.userData;
+      if (u.type === 'rock') {
+        o.rotation.x += u.spin.x * dt; o.rotation.y += u.spin.y * dt;
+        const dx = o.position.x - plane.position.x, dy = o.position.y - plane.position.y, dz = o.position.z - plane.position.z;
+        if (invuln <= 0 && Math.abs(dz) < u.r + 1.5 && Math.hypot(dx, dy) < u.r * 0.85 + 1.0) { hit(); u.dead = true; }
+      } else if (u.type === 'ring' && !u.passed && prevZ < 0 && o.position.z >= 0) {
+        u.passed = true;
+        const d = Math.hypot(o.position.x - plane.position.x, o.position.y - plane.position.y);
+        if (d < u.r) { score += 50; o.material = o.material.clone(); o.material.color.set(0x4ade80); }
+      }
+      if (o.position.z > 20) u.dead = true;
+    }
+    objects = objects.filter(o => { if (o.userData.dead) { scene.remove(o); o.geometry.dispose(); return false; } return true; });
+    updateHud();
+  }
+
+  // Défilement du décor
+  const v = state === 'play' ? speed : 25;
+  grid.position.z = -200 + ((grid.position.z + 200 + v * dt) % 5);
+  for (const cl of clouds) { cl.position.z += v * 0.6 * dt; if (cl.position.z > 20) resetCloud(cl, -260); }
+
+  // Caméra de poursuite
+  camera.position.x += (plane.position.x * 0.6 - camera.position.x) * Math.min(1, dt * 4);
+  camera.position.y += (plane.position.y * 0.6 + 3.5 - camera.position.y) * Math.min(1, dt * 4);
+  camera.position.z = 13;
+  camera.lookAt(plane.position.x * 0.8, plane.position.y * 0.8, -10);
+
+  renderer.render(scene, camera);
+}
+frame();
+</script>
+</body>
+</html>

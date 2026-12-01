@@ -1,0 +1,19 @@
+# Arduino / PlatformIO
+build/
+*.bin
+*.elf
+*.hex
+.pio/
+
+# Éditeurs
+.vscode/
+.idea/
+*.swp
+
+# Systèmes
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Node (si un serveur local est ajouté plus tard)
+node_modules/
