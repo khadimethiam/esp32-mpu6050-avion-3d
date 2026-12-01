@@ -95,7 +95,7 @@ esp32-mpu6050-avion-3d/
 
 Projet réalisé par **Bamba IoT** : développement web et IoT au Sénégal.
 
-- 🌐 Site : [bamba.codes](https://bamba.codes)
+- 🌐 Site : [bamba.codes](https://bambaiot.com)
 - 💼 LinkedIn : khadimemthiam
 - 📸 Instagram : [@bamba.iot](https://instagram.com/bamba.iot)
 - ▶️ YouTube : [@bamba-iot](https://youtube.com/@bamba-iot)
